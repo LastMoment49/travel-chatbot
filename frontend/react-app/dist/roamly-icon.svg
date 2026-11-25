@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="roamlyGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#roamlyGrad)" />
+  <path
+    d="M46.5 17.5L16.5 29.8C15.1 30.4 15.2 32.4 16.6 32.9L26.8 36.4L30.3 46.6C30.8 48 32.8 48.1 33.4 46.7L46.5 17.5Z"
+    fill="#FFFFFF"
+  />
+  <path
+    d="M26.8 36.4L46.5 17.5L31.4 39.2L26.8 36.4Z"
+    fill="#BFDBFE"
+  />
+</svg>
