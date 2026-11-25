@@ -29,7 +29,7 @@ Roamly is an intelligent conversational travel assistant that helps users discov
 | **Travel Search** | SerpAPI (Google Flights & Google Hotels) with local disk cache (`.cache/serpapi/`) |
 | **Payments** | Razorpay |
 | **Email** | Brevo SMTP API |
-| **Persistence** | SQLite (`src/app/db/travel_chatbot.db`), session `.pkl` files (`sessions/`), JSON audit log (`audit_trail.json`) |
+| **Persistence** | SQLite (`src/app/db/roamly.db`), session `.pkl` files (`sessions/`), JSON audit log (`audit_trail.json`) |
 
 ---
 
