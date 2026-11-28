@@ -103,6 +103,10 @@ const ChatInterface = ({ onFlowChange }) => {
   };
 
   const handleRazorpayCheckout = (paymentDetails) => {
+    if (!paymentDetails?.key_id) {
+      handleDirectPaymentVerification(paymentDetails);
+      return;
+    }
     if (!window.Razorpay) {
       alert("Razorpay payment gateway SDK is loading. Please check your internet connection.");
       return;
@@ -192,7 +196,7 @@ const ChatInterface = ({ onFlowChange }) => {
         session_id: sessionId,
         razorpay_order_id: paymentDetails.order_id,
         razorpay_payment_id: 'pay_test_' + Date.now(),
-        razorpay_signature: 'mock_signature',
+        razorpay_signature: 'test_signature_mock',
         is_upsell: false
       });
 
@@ -217,7 +221,42 @@ const ChatInterface = ({ onFlowChange }) => {
     }
   };
 
-  const handleUpsellCheckout = (upsellDetails) => {
+  const handleUpsellCheckout = async (upsellDetails) => {
+    if (!upsellDetails?.key_id) {
+      setIsTyping(true);
+      try {
+        const verifyRes = await axios.post('http://localhost:8000/api/payment/verify', {
+          session_id: sessionId,
+          razorpay_order_id: upsellDetails.order_id,
+          razorpay_payment_id: 'pay_test_upsell_' + Date.now(),
+          razorpay_signature: 'test_signature_mock',
+          is_upsell: true,
+          upsell_type: upsellDetails.category
+        });
+
+        setMessages(prev => prev.map(m => {
+          if (m.ticket) {
+            return { ...m, ticket: verifyRes.data.ticket, upsell_details: null };
+          }
+          return m;
+        }));
+
+        const botMessage = {
+          id: Date.now() + 1,
+          sender: 'bot',
+          text: `✨ Fantastic! ${upsellDetails.title} has been confirmed and attached to your booking.`,
+          ticket: verifyRes.data.ticket,
+          quick_replies: ["Book another flight", "Book a hotel", "Plan an itinerary"]
+        };
+        setMessages(prev => [...prev, botMessage]);
+      } catch (err) {
+        console.error("Upsell verification failed:", err);
+      } finally {
+        setIsTyping(false);
+      }
+      return;
+    }
+
     if (!window.Razorpay) {
       alert("Razorpay payment gateway SDK is loading.");
       return;
