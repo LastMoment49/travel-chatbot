@@ -1,18 +1,11 @@
 """Destination suggestions and outbound booking searches. All links are built locally."""
-import json
-import logging
 import re
 from calendar import month_abbr, month_name, day_name
 from datetime import date, timedelta
-from typing import Literal
 from urllib.parse import quote, urlencode
-
-from pydantic import BaseModel, Field
 
 from app.services.destinations import DESTINATIONS, catalog_destination, normalized
 from app.utils.airports import CITY_AIRPORTS
-
-logger = logging.getLogger(__name__)
 
 SITE = re.compile(r"\b(web\s?sites?|sites?|links?|platforms?|where (?:can|do|should) (?:i|we) (?:book|reserve)|where to book|book online)\b", re.I)
 BOOKING = {
@@ -113,20 +106,6 @@ def advice_request(text, state):
                                and re.search(r"\b(photos?|images?|pictures?)\b", text, re.I)))
 
 
-class AdviceDetails(BaseModel):
-    # Fields describe the latest turn only. Picks can be inferred using preferences.
-    destination: str | None = None
-    origin: str | None = None
-    region: str | None = None
-    service: Literal["stay", "home", "flight", "activity"] | None = None
-    start: date | None = None
-    end: date | None = None
-    nights: int | None = Field(default=None, ge=1, le=365)
-    adults: int | None = Field(default=None, ge=1, le=50)
-    children: int | None = Field(default=None, ge=0, le=20)
-    picks: list[str] = Field(default_factory=list, max_length=3)
-
-
 def known_locations(text):
     return [p for p in DESTINATIONS if any(match_words(text, name) for name in [p["name"], *p.get("aliases", [])])]
 
@@ -144,27 +123,6 @@ def active_trip(state):
         return {"destination": city(flight.get("destination")), "origin": city(flight.get("origin")),
                 "start": flight.get("departure_date"), "end": flight.get("return_date"), "service": "flight"}
     return {}
-
-
-def interpret(text, previous, candidates, model):
-    if not model or catalog_destination(text) or text in {"Suggest places", "Find a booking website", "Hotel websites", "Flight websites", "Activity websites"}:
-        return AdviceDetails()
-    catalog = [p["name"] + " (" + p["country"] + "; " + ", ".join(p["highlights"]) + ")" for p in candidates]
-    prompt = ("Extract only travel details explicitly supplied in the LATEST message. JSON, omit unknowns. "
-              "destination is a specific city or island the user chose, never a suggestion. A country/state is region. "
-              "origin is the departure city. service is stay, home (entire apartment/villa), flight or activity, only if requested. "
-              "Normalize actual dates relative to today " + date.today().isoformat() + ". Do not infer dates or occupancy. "
-              "For a discovery request, picks are up to three catalog destinations matching ALL requirements, especially interests. "
-              "For example for 'beaches in India' leave destination empty. For 'a hotel site for Goa' destination is Goa. "
-              "Prior requirements and ordered suggestions: " + json.dumps(previous, ensure_ascii=False) +
-              "\nAvailable places: " + " | ".join(catalog))
-    try:
-        return AdviceDetails.model_validate_json(model.complete(
-            [{"role": "system", "content": prompt}, {"role": "user", "content": text[:4500]}],
-            schema=AdviceDetails.model_json_schema(), max_tokens=300))
-    except Exception as exc:
-        logger.warning("Could not interpret travel preferences (%s)", type(exc).__name__)
-        return AdviceDetails()
 
 
 def booking_website(city, country, brief):
@@ -212,7 +170,7 @@ def apply_budget(brief, text):
         brief["nightly"] = bool(re.search(r"(per|a|each|/)\s*night|nightly", text, re.I))
 
 
-def build_advice(state, model):
+def build_advice(state):
     text = state["messages"][-1].content.strip()
     previous = dict(state.get("advice_context") or {}) if state.get("advice_active") else {}
     brief = previous.copy() if previous else {k: v for k, v in active_trip(state).items() if v}
@@ -241,20 +199,12 @@ def build_advice(state, model):
             break
     candidates = [p for p in DESTINATIONS if (not brief.get("region") or brief["region"] in (p.get("region"), p["country"]))
                   and (not brief.get("category") or brief["category"] == p["category"])]
-    details = interpret(text, brief, candidates, model)
-    if not region and details.region and match_words(text, details.region):
-        brief["region"] = REGIONS.get(normalized(details.region), details.region)
-        candidates = [p for p in candidates if brief["region"] in (p.get("region"), p["country"])]
-    if details.origin and match_words(text, details.origin):
-        brief["origin"] = details.origin
     from_city = re.search(r"\bfrom\s+([A-Za-z][A-Za-z .'-]*?)\s+to\b", text, re.I)
     if from_city:
         brief["origin"] = from_city[1].strip()
     if brief.get("origin"):
         named = [p for p in named if not any(normalized(n) == normalized(brief["origin"]) for n in [p["name"], *p.get("aliases", [])])]
     chosen = next((p["name"] for p in named), None)
-    if not chosen and details.destination and match_words(text, details.destination) and normalized(details.destination) != normalized(brief.get("region") or ""):
-        chosen = details.destination
     if previous.get("awaiting") == "origin" and not from_city:
         if not brief.get("origin"):
             brief["origin"] = chosen or (text.strip(" .") if len(text.split()) <= 5 else None)
@@ -273,31 +223,25 @@ def build_advice(state, model):
         brief["destination"] = chosen
     if service:
         brief["service"] = service
-    elif details.service and not brief.get("service") and previous.get("awaiting") == "service":
-        brief["service"] = details.service
     if service and (previous.get("booking") or re.search(r"\b(book|compare|find|recommend|suggest)\b", text, re.I)):
         booking = True
     brief["booking"] = booking
     brief.pop("awaiting", None)
     dates = travel_dates(text)
-    has_date = bool(dates or re.search(r"\b(today|tomorrow|next|january|february|march|april|may|june|july|august|september|october|november|december|mon|tue|wed|thu|fri|sat|sun)\w*\b|\d[/.-]\d", text, re.I))
-    if has_date:
-        start = dates[0] if dates else details.start
-        end = dates[1] if len(dates) > 1 else details.end
-        if start:
-            if start.isoformat() != brief.get("start"):
-                brief.pop("end", None)
-            brief["start"] = start.isoformat()
-        if end:
-            brief["end"] = end.isoformat()
+    if dates:
+        start = dates[0].isoformat()
+        if start != brief.get("start"):
+            brief.pop("end", None)
+        brief["start"] = start
+        if len(dates) > 1:
+            brief["end"] = dates[1].isoformat()
     counts = re.sub(r"\b(" + "|".join(COUNT_WORDS) + r")\b", lambda m: str(COUNT_WORDS[m[0].lower()]), text, flags=re.I)
     counts = re.sub(r"\b(?:a )?couple of\b", "2", counts, flags=re.I)
     for field, pattern in (("adults", r"(\d+)\s*(?:adults?|travell?ers?|guests?|people|persons?)\b"),
                            ("children", r"(\d+)\s*(?:children|kids?|child)\b"), ("nights", r"(\d+)\s*nights?\b")):
         match = re.search(pattern, counts, re.I)
-        value = int(match[1]) if match else getattr(details, field)
-        if value is not None and (match or re.search(r"\b(two|three|four|five|six|one|couple|solo|alone|just me|both of us)\b", text, re.I)):
-            brief[field] = value
+        if match:
+            brief[field] = int(match[1])
     if previous.get("awaiting") == "guests" and re.fullmatch(r"[1-9]\d?", counts):
         brief["adults"] = int(counts)
     if brief.get("start") and brief.get("nights") and (not brief.get("end") or re.search(r"\bnights?\b", text, re.I) and len(dates) < 2):
@@ -309,11 +253,9 @@ def build_advice(state, model):
                 "suggestions": cards or [], "quick_replies": replies or [], "followup_message": None, "followup_quick_replies": []}
 
     dest = brief.get("destination")
-    picks = [p for name in details.picks if (p := catalog_destination(name)) and p in candidates]
-    if not picks and brief.get("interests"):
+    picks = candidates
+    if brief.get("interests"):
         picks = [p for p in candidates if any(word in " ".join(p["highlights"]).lower() for word in brief["interests"])]
-    else:
-        picks = picks or candidates
     picks = list({p["name"]: p for p in picks}.values())[:3]
     if len(named) > 1 and not ordinal:
         picks = named[:3]

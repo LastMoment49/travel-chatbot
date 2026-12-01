@@ -90,6 +90,51 @@ const FlightCard = ({ option }) => {
   );
 };
 
+// Some workflow replies wrap the destination in a second Markdown link.
+const wrappedDestination = /(!?\[[^\]\n]*\])\\?\(\[\*\*https?:\/\/[^\s*]+\*\*\]\((https?:\/\/[^\s)]+)\)/gi;
+const inlineMarkup = /(?<image>!?)\[(?<label>[^\]\n]*)\]\\?\((?<destination><[^>\n]+>|(?:[^\s()]|\([^()\s]*\))+)(?:[ \t]+"[^"\n]*")?\)|\*\*(?<bold>[^*\n]+)\*\*/g;
+
+function webAddress(destination) {
+  const address = destination.startsWith('<') ? destination.slice(1, -1) : destination;
+  if (!/^https?:\/\//i.test(address)) return null;
+  try {
+    return new URL(address).href;
+  } catch {
+    return null;
+  }
+}
+
+const MessageLink = ({ href, isUser, children }) => (
+  <a
+    href={href}
+    target="_blank"
+    rel="noopener noreferrer"
+    className={`${isUser ? 'text-white hover:text-white/80' : 'text-indigo-600 hover:text-indigo-800'} font-bold underline transition-colors break-all`}
+  >
+    {children}
+  </a>
+);
+
+function MessageImage({ src, alt, isUser }) {
+  const [failed, setFailed] = React.useState(false);
+  if (failed) {
+    return <MessageLink href={src} isUser={isUser}>{alt || 'Open image'}</MessageLink>;
+  }
+  return (
+    <a href={src} target="_blank" rel="noopener noreferrer" className="my-2 block w-fit max-w-full">
+      <img
+        src={src}
+        alt={alt || 'Suggested photo'}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="block h-auto max-h-72 max-w-full rounded-lg object-contain"
+      />
+    </a>
+  );
+}
+
 const renderMessageText = (text, isUser) => {
   if (!text) return null;
   const textColorClass = isUser ? 'text-white' : 'text-slate-700';
@@ -103,7 +148,7 @@ const renderMessageText = (text, isUser) => {
     .replace(/```$/gm, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<li>/gi, '- ')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '');
+    .replace(/<\/?[a-z][a-z\d-]*(?=[\s/>])[^>]*>/gi, '');
 
   const lines = cleanText.split('\n');
 
@@ -153,49 +198,49 @@ const renderMessageText = (text, isUser) => {
   });
 };
 
-const renderLineContent = (str, isUser, boldBgClass) => {
-  const boldRegex = /\*\*([^*]+)\*\*/g;
+const renderLineContent = (line, isUser, boldBgClass = 'text-slate-800') => {
+  const text = line
+    .replace(wrappedDestination, '$1($2)')
+    .replace(/^(\s*\d+)\\\.(?=\s)/, '$1.');
   const parts = [];
   let lastIndex = 0;
-  let match;
 
-  while ((match = boldRegex.exec(str)) !== null) {
+  for (const match of text.matchAll(inlineMarkup)) {
     if (match.index > lastIndex) {
-      parts.push(renderTextWithLinksOnly(str.substring(lastIndex, match.index), isUser));
+      parts.push(renderTextWithLinksOnly(text.slice(lastIndex, match.index), isUser));
     }
-    parts.push(
-      <strong key={match.index} className={`font-extrabold ${boldBgClass} px-1 rounded`}>
-        {match[1]}
-      </strong>
-    );
-    lastIndex = boldRegex.lastIndex;
+
+    const { image, label, destination, bold } = match.groups;
+    if (bold !== undefined) {
+      parts.push(
+        <strong key={match.index} className={`font-extrabold ${boldBgClass} px-1 rounded`}>
+          {bold}
+        </strong>
+      );
+    } else {
+      const href = webAddress(destination);
+      if (!href) {
+        parts.push(label);
+      } else if (image) {
+        parts.push(<MessageImage key={`${match.index}-${href}`} src={href} alt={label} isUser={isUser} />);
+      } else {
+        parts.push(<MessageLink key={match.index} href={href} isUser={isUser}>{label || href}</MessageLink>);
+      }
+    }
+    lastIndex = match.index + match[0].length;
   }
 
-  if (lastIndex < str.length) {
-    parts.push(renderTextWithLinksOnly(str.substring(lastIndex), isUser));
+  if (lastIndex < text.length) {
+    parts.push(renderTextWithLinksOnly(text.slice(lastIndex), isUser));
   }
 
-  return parts.length > 0 ? parts : str;
+  return parts;
 };
 
 const renderTextWithLinksOnly = (text, isUser) => {
-  const urlRegex = /(https?:\/\/[^\s]+)/g;
-  const parts = text.split(urlRegex);
-  return parts.map((part, index) => {
-    if (part.match(urlRegex)) {
-      return (
-        <a
-          key={index}
-          href={part}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={`${isUser ? 'text-white hover:text-white/80' : 'text-indigo-600 hover:text-indigo-800'} font-bold underline transition-colors break-all`}
-        >
-          {part}
-        </a>
-      );
-    }
-    return part;
+  return text.split(/(https?:\/\/[^\s<>"\]]+)/gi).map((part, index) => {
+    const href = index % 2 === 1 ? webAddress(part) : null;
+    return href ? <MessageLink key={index} href={href} isUser={isUser}>{part}</MessageLink> : part;
   });
 };
 
@@ -213,7 +258,7 @@ const parseItinerary = (text) => {
     .replace(/```$/gm, '')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<li>/gi, '- ')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '');
+    .replace(/<\/?[a-z][a-z\d-]*(?=[\s/>])[^>]*>/gi, '');
 
   const lines = cleanText.split('\n');
   const days = [];
@@ -264,7 +309,7 @@ const parseItinerary = (text) => {
       if (trimmed.startsWith('* ') || trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
         currentDay.activities.push(trimmed.replace(/^[*•-]\s*/, ''));
       } else if (!trimmed.startsWith('#') && !trimmed.startsWith('**Trip Details') && !trimmed.includes('Duration:')) {
-        if (currentDay.activities.length === 0) {
+        if (!currentDay.summary && currentDay.activities.length === 0) {
           currentDay.summary = trimmed;
         } else {
           currentDay.activities.push(trimmed);
@@ -345,7 +390,7 @@ const ItineraryTimeline = ({ text, isUser }) => {
 
           {currentDayData.summary && (
             <p className="text-sm text-slate-600 leading-relaxed italic border-l-2 border-slate-200 pl-3">
-              {currentDayData.summary.replace(/\*\*/g, '')}
+              {renderLineContent(currentDayData.summary, isUser)}
             </p>
           )}
 
@@ -360,7 +405,7 @@ const ItineraryTimeline = ({ text, isUser }) => {
                   <div className="absolute -left-[31.5px] top-2.5 w-[10px] h-[10px] rounded-full bg-slate-300 border-2 border-white shadow-sm transition-transform duration-200 group-hover:scale-125"></div>
                   
                   <p className="text-sm text-slate-600 leading-relaxed">
-                    {renderTextWithLinksOnly(cleanAct, isUser)}
+                    {renderLineContent(act, isUser)}
                   </p>
                 </div>
               );
@@ -404,12 +449,11 @@ const ItineraryTimeline = ({ text, isUser }) => {
                 </h5>
                 <ul className="flex flex-col gap-2">
                   {items.map((item, iIdx) => {
-                    const cleanItem = item.replace(/\*\*/g, '');
                     return (
                       <li key={iIdx} className="text-slate-600 text-sm leading-relaxed flex items-start gap-2">
                         <span className="select-none text-slate-400">•</span>
                         <span className="flex-1">
-                          {renderTextWithLinksOnly(cleanItem, isUser)}
+                          {renderLineContent(item, isUser)}
                         </span>
                       </li>
                     );

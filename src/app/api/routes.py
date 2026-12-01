@@ -1,10 +1,11 @@
+import httpx
 from fastapi import APIRouter, HTTPException, Query
 from app.schemas.chat import (
     ChatRequest, ChatResponse, PaymentOrderRequest, PaymentVerifyRequest,
     PaymentFailureRequest, PaymentDetails, UpsellDetails, MCPExecuteRequest
 )
 from app.orchestrator.graph import graph
-from app.services.destinations import catalog_destination
+from app.config import settings
 from app.services.payment_service import payment_service
 from app.services.audit_service import audit_service
 from app.services.campaign_service import campaign_service
@@ -12,17 +13,19 @@ from app.services.email_service import email_service
 from app.agents.flight_agent import call_flight_agent
 from app.agents.hotel_agent import call_hotel_agent
 from app.schemas.chat import TaskRequest
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage
 import uuid
 import pickle
 import os
 import re
 import asyncio
+from pathlib import Path
 from weakref import WeakValueDictionary
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 
 router = APIRouter()
+local_router = APIRouter()
 
 SESSIONS_FILE = "sessions.pkl"
 SESSIONS_DIR = "sessions"
@@ -63,8 +66,11 @@ def save_session(session_id: str):
     if session_id not in sessions:
         return
     try:
-        session_file = os.path.join(SESSIONS_DIR, f"{session_id}.pkl")
-        with open(session_file, "wb") as f:
+        session_dir = Path(SESSIONS_DIR).resolve()
+        session_file = session_dir / f"{session_id}.pkl"
+        if session_file.parent != session_dir or session_file.is_reserved() or session_file.resolve().parent != session_dir:
+            return
+        with session_file.open("wb") as f:
             pickle.dump(sessions[session_id], f)
     except Exception as e:
         print(f"Error saving session {session_id} to file: {e}")
@@ -209,146 +215,51 @@ async def chat_endpoint(request: ChatRequest):
     lock = chat_locks.setdefault(session_id, asyncio.Lock())
     async with lock:
         # A tab can reload while its last reply is still in flight.
-        last_turn = sessions.get(session_id, {}).get("last_chat_turn", {})
+        last_turn = sessions.get(session_id, {}).get("last_n8n_turn", {})
         if request.request_id and last_turn.get("id") == request.request_id:
-            return ChatResponse.model_validate(last_turn["response"])
-        return await run_chat_turn(request, session_id)
+            return ChatResponse(message=last_turn["message"])
+
+        message = await request_n8n_reply(request, session_id)
+        if request.request_id:
+            sessions.setdefault(session_id, {})["last_n8n_turn"] = {
+                "id": request.request_id,
+                "message": message,
+            }
+            save_session(session_id)
+        audit_service.log_event(
+            event_type="SEARCH_QUERY",
+            session_id=session_id,
+            actor="user",
+            payload={"message": request.message},
+        )
+        return ChatResponse(message=message)
 
 
-async def run_chat_turn(request: ChatRequest, session_id: str):
-    # Audit log user message
-    audit_service.log_event(
-        event_type="SEARCH_QUERY",
-        session_id=session_id,
-        actor="user",
-        payload={"message": request.message}
-    )
+async def request_n8n_reply(request: ChatRequest, session_id: str) -> str:
+    if not settings.N8N_WEBHOOK_URL:
+        raise HTTPException(status_code=503, detail="The chat workflow is not configured.")
 
-    # Get or create state
-    state = dict(sessions.get(session_id, {
-        "messages": [],
-        "session_id": session_id,
-        "intent": None,
-        "flight_params": {},
-        "hotel_params": {},
-        "pending_clarification": None,
-        "flight_result": None,
-        "hotel_result": None,
-        "final_response": None,
-        "options_to_show": [],
-        "serpapi_calls": []
-    }))
-    
-    state["verified_checkout_turn"] = False
-    state["serpapi_calls"] = []
-    state["messages"] = [*state["messages"], HumanMessage(content=request.message)]
-    
-    import anyio
-    new_state = await anyio.to_thread.run_sync(graph.invoke, state)
-    
-    current_step = new_state.get("current_step")
-    if current_step == "booking_confirmed" and not new_state.get("flight_email_sent"):
-        pax_list = new_state.get("passengers_details") or []
-        if not pax_list:
-            pax_list = [new_state.get("passenger_details", {})]
-        
-        primary_email = pax_list[0].get("email") if pax_list else None
-        if primary_email:
-            ticket = new_state.get("ticket") or {}
-            asyncio.create_task(email_service.send_booking_confirmation(primary_email, ticket))
-            new_state["flight_email_sent"] = True
-            audit_service.log_event(
-                event_type="EMAIL_SENT",
-                session_id=session_id,
-                actor="system",
-                payload={"email": primary_email, "type": "flight_ticket"}
-            )
-            
-    elif current_step == "hotel_booking_confirmed" and not new_state.get("hotel_email_sent"):
-        selected_hotel = new_state.get("selected_hotel") or {}
-        primary_email = selected_hotel.get("guest_email")
-        if primary_email:
-            ticket = new_state.get("ticket") or {}
-            asyncio.create_task(email_service.send_booking_confirmation(primary_email, ticket))
-            new_state["hotel_email_sent"] = True
-            new_state["hotel_ticket"] = ticket
-            audit_service.log_event(
-                event_type="EMAIL_SENT",
-                session_id=session_id,
-                actor="system",
-                payload={"email": primary_email, "type": "hotel_ticket"}
-            )
-
-    final_resp = new_state.get("final_response", "I encountered an error processing that.")
-    new_state["messages"].append(AIMessage(content=final_resp))
-    
-    followup_msg = new_state.get("followup_message")
-    followup_replies = new_state.get("followup_quick_replies") or []
-    
-    # Compute real Razorpay payment details and upsell offers
-    if new_state.get("conversation_only"):
-        # A question about an offer should reuse its checkout rather than open another order.
-        checkout_steps = {"awaiting_payment", "flight_awaiting_payment", "flight_summary", "hotel_summary", "hotel_awaiting_payment"}
-        payment_details = new_state.get("payment_details") if current_step in checkout_steps else None
-        upsell_details = None
-    else:
-        payment_details = get_session_payment_data(new_state)
-        upsell_details = get_session_upsell_data(new_state)
-
-    sessions[session_id] = new_state
-    sessions[session_id]["followup_message"] = None
-    sessions[session_id]["followup_quick_replies"] = []
-    
-    options_to_show = new_state.get("options_to_show") or []
-    current_step = new_state.get("current_step")
-    
-    current_flow = None
-    if current_step:
-        if current_step.startswith("hotel_"):
-            current_flow = "Hotel Booking"
-        elif current_step.startswith("itinerary_") or current_step == "plan_itinerary":
-            current_flow = "Itinerary Plan"
-        elif current_step in ["awaiting_origin_dest", "awaiting_departure_date", "invalid_departure_date", "awaiting_journey_type", "ready_to_search", "flight_selecting", "awaiting_passenger_count", "verify_passenger_count", "awaiting_passenger_details", "awaiting_payment", "flight_summary", "flight_awaiting_payment", "booking_confirmed"]:
-            current_flow = "Flight Booking"
-            
-    ticket = new_state.get("ticket") if not new_state.get("conversation_only") and current_step in ["booking_confirmed", "hotel_booking_confirmed"] else None
-    is_clarifying = current_step not in [
-        "ready_to_search", "flight_selecting", "hotel_ready_to_search", "hotel_selecting",
-        "booking_confirmed", "hotel_booking_confirmed",
-        "plan_itinerary", "general_qa", "start", None
-    ]
-    clarification_needed = new_state.get("pending_clarification") or is_clarifying
-    quick_replies = new_state.get("quick_replies", [])
-
-    suggestions = new_state.get("suggestions") or []
-    if not new_state.get("conversation_only") and current_flow == "Itinerary Plan" and (
-        current_step == "plan_itinerary" or (new_state.get("hotel_params") or {}).get("city") != (state.get("hotel_params") or {}).get("city")
-        or request.message.lower().startswith("plan an itinerary for ")
-    ):
-        place = catalog_destination((new_state.get("hotel_params") or {}).get("city") or "")
-        if place:
-            suggestions = [{"destination": place["name"], "detail": " · ".join(place["highlights"][:2])}]
-
-    if new_state.get("road_active"):
-        road_context = new_state["road_context"]
-        current_flow = "Destination map" if road_context["mode"] == "map" else "Road transport"
-        clarification_needed = bool(road_context.get("awaiting"))
-    reply = ChatResponse(
-        message=final_resp,
-        options=[] if new_state.get("advice_active") else options_to_show,
-        suggestions=suggestions,
-        clarification_needed=bool(clarification_needed),
-        quick_replies=quick_replies,
-        ticket=ticket,
-        followup_message=followup_msg,
-        followup_quick_replies=followup_replies,
-        current_flow=current_flow,
-        payment_details=payment_details,
-        upsell_details=upsell_details
-    )
+    payload = {
+        "message": request.message,
+        "chatInput": request.message,
+        "sessionId": session_id,
+    }
     if request.request_id:
-        sessions[session_id]["last_chat_turn"] = {"id": request.request_id, "response": reply.model_dump()}
-    save_session(session_id)
+        payload["requestId"] = request.request_id
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(75, connect=5)) as client:
+            response = await client.post(settings.N8N_WEBHOOK_URL, json=payload)
+        response.raise_for_status()
+        data = response.json()
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="The chat workflow took too long to respond.") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="The chat workflow could not return a reply.") from exc
+
+    reply = data.get("reply") if isinstance(data, dict) else None
+    if not isinstance(reply, str) or not reply.strip():
+        raise HTTPException(status_code=502, detail="The chat workflow returned an empty or invalid reply.")
     return reply
 
 
@@ -742,7 +653,7 @@ async def execute_mcp_tool(req: MCPExecuteRequest):
 # ==============================================================================
 # 5. UNIFIED AUDIT TRAIL & ABANDONMENT RECOVERY
 # ==============================================================================
-@router.get("/audit")
+@local_router.get("/audit")
 def get_audit_trail(
     session_id: Optional[str] = Query(None, description="Filter by session ID"),
     event_type: Optional[str] = Query(None, description="Filter by event type"),
@@ -758,7 +669,7 @@ def get_audit_trail(
         "audit_logs": logs
     }
 
-@router.post("/campaigns/check-abandoned")
+@local_router.post("/campaigns/check-abandoned")
 async def trigger_abandonment_campaign():
     """
     Scans active sessions in payment steps and triggers Brevo re-engagement emails.

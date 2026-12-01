@@ -1,69 +1,85 @@
+import json
 import unittest
+from contextlib import ExitStack
+from functools import partial
 from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 
+from app.config import settings
+from app.main import app
 from app.orchestrator.graph import graph
-from app.services.conversation import Turn
 
 
-class ConversationTests(unittest.TestCase):
-    def ask(self, state, text, turn):
-        state = {**state, "messages": [*state.get("messages", []), HumanMessage(content=text)]}
-        with patch("app.orchestrator.nlu_parser.understand", return_value=turn):
-            return graph.invoke(state)
+class ChatWebhookTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.client = stack.enter_context(TestClient(app))
+        self.sent = []
+        self.status, self.body = 200, {"reply": "Where would you like to go?"}
 
-    def test_side_question_preserves_search(self):
-        flight = {"origin": "IXE", "destination": "BLR"}
-        state = {"current_step": "awaiting_departure_date", "flight_params": flight}
-        result = self.ask(state, "What should I pack?", Turn(action="answer", text="Pack a light layer."))
-        self.assertTrue(result["conversation_only"])
-        self.assertEqual(result["flight_params"], flight)
-        self.assertEqual(result["current_step"], state["current_step"])
-        self.assertEqual(result["final_response"], "Pack a light layer.")
+        def webhook(request):
+            self.assertEqual(str(request.url), settings.N8N_WEBHOOK_URL)
+            self.assertEqual(request.method, "POST")
+            self.sent.append(json.loads(request.content))
+            return httpx.Response(self.status, json=self.body)
 
-    def test_revised_destination_reaches_demo_offers(self):
-        flight = {"origin": "SFO", "destination": "LAX", "departure_date": "2099-06-10", "journey_type": "One Way"}
-        state = {"current_step": "flight_selecting", "flight_params": flight, "selected_flight": {"price": "old fare"}}
-        fix = Turn(action="edit_flight", text="Fly to Seattle instead", destination="SEA")
-        with patch.dict("os.environ", {"SERPAPI_API_KEY": ""}):
-            result = self.ask(state, "Actually Seattle", fix)
-        self.assertEqual(result["current_step"], "flight_selecting")
-        self.assertEqual(result["selected_flight"], {})
-        self.assertTrue(result["options_to_show"])
-        for offer in result["options_to_show"]:
-            self.assertEqual((offer["origin_airport"], offer["destination_airport"]), ("SFO", "SEA"))
-            self.assertIn("Jun", offer["departure_date"])
-        self.assertIn("sample fares", result["final_response"])
+        client_factory = partial(httpx.AsyncClient, transport=httpx.MockTransport(webhook))
+        stack.enter_context(patch.object(settings, "N8N_WEBHOOK_URL", "https://n8n.example.test/webhook/chat"))
+        stack.enter_context(patch("app.api.routes.httpx.AsyncClient", client_factory))
+        stack.enter_context(patch("app.api.routes.sessions", {}))
+        stack.enter_context(patch("app.api.routes.save_session"))
+        stack.enter_context(patch("app.api.routes.audit_service.log_event"))
 
+    def send(self, message, request_id):
+        return self.client.post("/api/chat", json={
+            "session_id": "session-1",
+            "request_id": request_id,
+            "message": message,
+        })
+
+    def test_chat_uses_webhook_reply_and_reuses_it_for_a_duplicate_request(self):
+        response = self.send("Hello", "turn-1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], self.body["reply"])
+        self.assertEqual(self.send("Hello", "turn-1").json(), response.json())
+
+        self.body = {"reply": "Mysuru is known for its palace."}
+        self.assertEqual(self.send("Mysuru", "turn-2").json()["message"], self.body["reply"])
+        self.assertEqual(self.sent, [
+            {"message": "Hello", "chatInput": "Hello", "sessionId": "session-1", "requestId": "turn-1"},
+            {"message": "Mysuru", "chatInput": "Mysuru", "sessionId": "session-1", "requestId": "turn-2"},
+        ])
+
+    def test_chat_can_retry_after_a_workflow_failure_or_missing_reply(self):
+        self.status, self.body = 503, {"error": "Temporary failure"}
+        self.assertEqual(self.send("Hello", "turn-1").status_code, 502)
+        self.status, self.body = 200, {"message": "Workflow was started"}
+        self.assertEqual(self.send("Hello", "turn-1").status_code, 502)
+        self.status, self.body = 200, {"reply": "Hello!"}
+        response = self.send("Hello", "turn-1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"], "Hello!")
+        self.assertEqual(len(self.sent), 3)
+
+
+class BookingRulesTests(unittest.TestCase):
     def test_payment_claim_does_not_issue_ticket(self):
-        state = {"current_step": "hotel_summary", "selected_hotel": {"name": "Demo stay"}}
-        result = self.ask(state, "Payment done", None)
+        state = {
+            "current_step": "hotel_summary",
+            "selected_hotel": {"name": "Demo stay"},
+            "messages": [HumanMessage(content="Payment done")],
+        }
+        result = graph.invoke(state)
         self.assertEqual(result["current_step"], "hotel_summary")
         self.assertIsNone(result.get("ticket"))
 
-    def test_question_about_displayed_fares_preserves_choices(self):
-        state = {"current_step": "flight_selecting",
-                 "options_to_show": [{"airline_name": "Air India", "price": "INR 28,869"}],
-                 "messages": [HumanMessage(content="Which has the lowest fare?")]}
-        with patch("app.services.conversation.model") as model:
-            model.complete.side_effect = ['{"intent":"ask"}', "Air India is INR 28,869."]
-            result = graph.invoke(state)
-        self.assertEqual("flight_selecting", result["current_step"])
-        self.assertEqual(state["options_to_show"], result["options_to_show"])
-        self.assertIn("28,869", result["final_response"])
-        self.assertIn("28,869", model.complete.call_args.args[0][0]["content"])
-
-    def test_hotel_remembers_city_and_nights_until_arrival_is_supplied(self):
-        turn = Turn(action="hotel", text="A room in Mysuru for a couple of nights", city="Mysuru", nights=2)
-        state = self.ask({}, turn.text, turn)
-        self.assertEqual("hotel_awaiting_check_in", state["current_step"])
-        self.assertIn("Mysuru", state["final_response"])
-        self.assertFalse(state["hotel_params"].get("check_in_date"))
-        state = self.ask(state, "2099-06-01", None)
-        self.assertEqual("2099-06-03", state["hotel_params"]["check_out_date"])
-        self.assertEqual("hotel_awaiting_guests", state["current_step"])
-
-    def test_model_unavailable_keeps_booking_working(self):
-        result = self.ask({}, "Book a flight from manglore to banglore", None)
+    def test_flight_request_handles_misspelled_cities(self):
+        result = graph.invoke({
+            "messages": [HumanMessage(content="Book a flight from manglore to banglore")],
+        })
         self.assertEqual(result["current_step"], "awaiting_departure_date")
         self.assertEqual(result["flight_params"]["origin"], "IXE")

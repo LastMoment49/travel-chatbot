@@ -1,13 +1,12 @@
 import re
-import logging
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Literal, List
 from pydantic import BaseModel, Field
 from app.orchestrator.flight_flow import get_next_flight_step
-from app.services.conversation import model, understand
+from app.services.conversation import understand
 from app.services.trip_advice import build_advice
 from app.services.road_travel import road_turn
-from app.utils.airports import CITY_AIRPORTS, find_airports, resolve_place
+from app.utils.airports import CITY_AIRPORTS, find_airports
 
 class ExtractedInfo(BaseModel):
     intent: Literal["book_flight", "book_hotel", "plan_itinerary", "general_qa", "select_flight", "select_hotel", "provide_details", "payment_done", "provide_passenger_count", "confirm", "reject"] = "general_qa"
@@ -421,20 +420,14 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
     road = road_turn(state)
     if road is not None:
         return road
-    try:
-        turn = understand(state)
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Conversation model unavailable (%s); using booking rules", type(exc).__name__)
-        turn = None
-
+    turn = understand(state)
     if turn and turn.action == "recommend":
-        return build_advice(state, model)
+        return build_advice(state)
 
     abandoned = {}
-    if turn and turn.action in {"flight", "hotel", "itinerary"} and step not in {None, "start", "general_qa", "booking_confirmed", "hotel_booking_confirmed"} and (step != "plan_itinerary" or turn.action == "itinerary"):
-        current_service = "hotel" if step.startswith("hotel_") else "itinerary" if step.startswith("itinerary_") or step == "plan_itinerary" else "flight"
-        new_destination = turn.action == "itinerary" and turn.city and current_service == "itinerary"
-        if turn.action != current_service or new_destination:
+    if turn and turn.action == "itinerary" and step not in {"start", "general_qa", "booking_confirmed", "hotel_booking_confirmed"}:
+        in_itinerary = step.startswith("itinerary_") or step == "plan_itinerary"
+        if not in_itinerary or turn.city:
             abandoned = fresh_planning_state()
             state = {**state, **abandoned}
             step = "start"
@@ -442,7 +435,7 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
     passenger_details = state.get("passenger_details") or {}
     selected_flight = state.get("selected_flight") or {}
     
-    # FIX H-001: Snapshot original flight destination BEFORE LLM extraction modifies it
+    # Keep the original flight destination before updating the search.
     _original_flight_destination = flight_params.get("destination")
     _original_flight_has_airline = bool((state.get("selected_flight") or {}).get("airline_name"))
     
@@ -450,7 +443,7 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
     hotel_result = state.get("hotel_result") or {}
     selected_hotel = state.get("selected_hotel") or {}
     
-    # FIX I-01: Snapshot original dates BEFORE LLM extraction
+    # Keep the original dates before parsing this turn.
     _original_check_in_date = hotel_params.get("check_in_date")
     _original_departure_date = flight_params.get("departure_date")
     
@@ -469,17 +462,6 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
     msg_text_lower = user_msg_text.lower()
     
     options_to_show = state.get("options_to_show") or []
-    if turn and turn.action in {"flight", "continue", "edit_flight"}:
-        resolved = {}
-        for field in ("origin", "destination"):
-            place = getattr(turn, field)
-            if place:
-                code = resolve_place(place, user_msg_text)
-                if not code:
-                    return {"conversation_only": True, "final_response": f"Which airport do you mean by {place}? Please send its city or three-letter airport code."}
-                resolved[field] = code
-        turn = turn.model_copy(update=resolved)
-
     if turn and turn.action == "answer":
         return {
             "conversation_only": True, "final_response": turn.text,
@@ -496,67 +478,10 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
             user_msg_text = turn.text
         msg_text_lower = user_msg_text.lower()
     result = rule_based_fallback(user_msg_text, step, state)
-    if turn:
-        if turn.action in {"flight", "hotel", "itinerary"}:
-            result.intent = {"flight": "book_flight", "hotel": "book_hotel", "itinerary": "plan_itinerary"}[turn.action]
-        if turn.action in {"flight", "edit_flight", "continue"}:
-            result.origin = turn.origin or result.origin
-            result.destination = turn.destination or result.destination
-            if turn.departure_date:
-                result.departure_date = turn.departure_date.isoformat()
-            if turn.return_date:
-                result.return_date = turn.return_date.isoformat()
-            result.journey_type = turn.journey_type or result.journey_type
-        if turn.option_number and step in {"flight_selecting", "hotel_selecting"} and turn.action == "continue":
-            if turn.option_number > len(options_to_show):
-                return {"conversation_only": True, "final_response": "Which of the displayed options would you like?"}
-            result.selected_option_index = turn.option_number - 1
-            result.selected_class = turn.fare_class
-            result.intent = "select_flight" if step == "flight_selecting" else "select_hotel"
-        if turn.check_in_date:
-            result.check_in_date = turn.check_in_date.isoformat()
-        if turn.check_out_date:
-            result.check_out_date = turn.check_out_date.isoformat()
-        if turn.city:
-            result.hotel_city = turn.city
-        if turn.action == "hotel":
-            result.check_in_date = turn.check_in_date.isoformat() if turn.check_in_date else None
-            result.check_out_date = turn.check_out_date.isoformat() if turn.check_out_date else None
-            if turn.nights:
-                hotel_params["nights"] = turn.nights
-
-    if turn and turn.action == "edit_flight":
-        editable = step in {"awaiting_origin_dest", "awaiting_departure_date", "invalid_departure_date",
-                            "awaiting_journey_type", "awaiting_return_date", "invalid_return_date",
-                            "flight_selecting", "awaiting_passenger_count", "verify_passenger_count",
-                            "awaiting_passenger_details"}
-        if not editable:
-            return {"conversation_only": True, "final_response": "Which flight search would you like to change? If you already have a confirmed ticket, changes go through the airline."}
-        changes = turn.model_dump(mode="json", include={"origin", "destination", "departure_date", "return_date", "journey_type"}, exclude_none=True)
-        if not changes.get("origin") and not changes.get("destination"):
-            city = resolve_place(turn.city, str(last_msg.content)) if turn.city else None
-            known = list(find_airports(str(last_msg.content)))
-            if not city and len(known) == 1:
-                city = known[0][0]
-            if city:
-                wording = f"{last_msg.content} {turn.text}".lower()
-                if re.search(r"\b(origin|from|departing|leaving)\b", wording):
-                    changes["origin"] = city
-                elif re.search(r"\b(destination|to|arrival|arriving|land)\b", wording):
-                    changes["destination"] = city
-        if not changes:
-            return {"conversation_only": True, "final_response": "Which city, date, or journey type would you like to change?"}
-        updated = {**flight_params, **changes}
-        if updated.get("origin") and updated["origin"] == updated.get("destination"):
-            return {"conversation_only": True, "final_response": "The departure and arrival airports are the same. Which airport should I change?"}
-        if updated.get("departure_date") and updated["departure_date"] < datetime.now().date().isoformat():
-            return {"conversation_only": True, "final_response": "That departure date is in the past. What future date would you like?"}
-        if updated.get("journey_type") == "One Way" or (updated.get("return_date") and updated["return_date"] < (updated.get("departure_date") or "")):
-            updated.pop("return_date", None)
-        return {"conversation_only": False, "current_step": get_next_flight_step(updated),
-                "flight_params": updated, "selected_flight": {}, "flight_result": None,
-                "options_to_show": [], "quick_replies": [], "pending_clarification": None,
-                "interruption_question": None, "followup_message": None, "followup_quick_replies": []}
+    if turn and turn.action == "itinerary":
+        result.intent = "plan_itinerary"
+    if turn and turn.city:
+        result.hotel_city = turn.city
 
     step = (state.get("current_step") or "start")
     
@@ -572,7 +497,6 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
     ] or (state.get("current_step") is not None and state.get("current_step").startswith("hotel_awaiting_"))
 
     # FIX H-001: Only set flight origin/destination when intent is NOT hotel booking
-    # The LLM sometimes extracts destination IATA codes from hotel messages (e.g., "hotel in Goa" → GOI)
     _is_hotel_intent = result.intent in ("book_hotel",) or "hotel" in msg_text_lower
     if result.origin and (not flight_params.get("origin") or step == "awaiting_origin_dest") and not _is_hotel_intent: 
         flight_params["origin"] = result.origin
@@ -996,7 +920,7 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
         # Extract fields using deterministic extractor
         updated_pax, errors = extract_passenger_fields(raw_text, pax)
         
-        # Fallback to LLM-extracted fields if still missing
+        # Use cities parsed from the message if still missing.
         if not updated_pax.get("name") and result.passenger_name:
             updated_pax["name"] = result.passenger_name
         if not updated_pax.get("email") and result.passenger_email:

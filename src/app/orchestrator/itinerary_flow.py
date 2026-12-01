@@ -1,9 +1,5 @@
 from datetime import datetime
 from typing import Dict, Any
-from langchain_core.messages import SystemMessage
-from app.services.conversation import model as llm
-from app.services.destinations import catalog_destination
-from app.utils.cleaner import clean_travel_response
 
 def get_itinerary_contextual_reminder(step: str, state: Dict[str, Any]) -> str | None:
     hotel_params = state.get("hotel_params") or {}
@@ -69,79 +65,13 @@ def handle_itinerary_clarification(step: str, state: Dict[str, Any]) -> Dict[str
         airline_name = selected_flight.get("airline_name", "")
         guests = hotel_params.get("guests", "1 Adult")
 
-        place = catalog_destination(city)
-        location = f'{place["name"]}, {place["country"]}' if place else city
-        highlights = ", ".join(place["highlights"]) if place else ""
-        itinerary_prompt = f"""You are a travel planner with deep expertise in {location}.
-Consider these local sights when they fit the trip: {highlights}.
-Create an EXTREMELY DETAILED, immersive, and practical day-by-day travel itinerary.
-
-Trip Details:
-- 🌍 Destination: {city}
-- 📅 Duration: {itinerary_days} days (starting {check_in})
-- 🏨 Accommodation: {hotel_name if hotel_name else "To be decided"}
-- ✈️ Flight: {airline_name if airline_name else "To be arranged"}
-- 👥 Travellers: {guests}
-
-STRICT OUTPUT FORMAT — Follow this clean markdown structure for EVERY SINGLE DAY:
-
-### 🌟 Day [N]: [Catchy Theme Title]
-**📅 Date:** [Starting date + N-1 days]
-
-**🌅 Morning (8:00 AM – 12:00 PM)**
-- 🍳 **Breakfast:** [Restaurant name] — [Must-try dish and approximate cost in local currency]
-- 🏛️ **Sightseeing:** [Specific attraction/monument] — [What to explore, highlights, insider tip, duration]
-- 🗺️ **Excursion:** [Specific spot/activity] — [Key details and entry info]
-- 🚗 **Transport:** [Transport mode, approx cost, travel time]
-
-**☀️ Afternoon (12:00 PM – 6:00 PM)**
-- 🍽️ **Lunch:** [Restaurant name] — [Signature dish and price range]
-- 🎭 **Experience:** [Cultural activity, museum, or landmark] — [What makes it special]
-- 🛍️ **Shopping & Leisure:** [Market or street name] — [What to buy and local specialties]
-- 🚗 **Transport:** [Transport to evening spot]
-
-**🌙 Evening (6:00 PM – 10:00 PM)**
-- 🌆 **Sunset & Views:** [Best viewpoint or promenade]
-- 🍷 **Dinner:** [Restaurant name] — [Cuisine type, atmosphere, recommended dishes]
-- 🎵 **Nightlife & Leisure:** [Night market, cafe, live music, or cultural show]
-
-**💡 Local Tips:**
-- [Practical insider tip 1 — dress code, timing, or local etiquette]
-- [Practical insider tip 2 — photography spots, hidden gems]
-
-**💰 Estimated Daily Budget:** [Range in local currency] per person (excluding hotel)
-
----
-
-### 🎒 Packing Tips
-- [Item 1]
-- [Item 2]
-- [Item 3]
-
-### 📋 Essential Info
-- **Currency:** [Currency used at the destination]
-- **Getting around:** [A local transport tip]
-
-CRITICAL FORMATTING RULES:
-1. Generate ALL {itinerary_days} days with full detail.
-2. Name REAL, specific places and restaurants in {city}.
-3. DO NOT wrap the output in code blocks (no ``` or ```markdown). Output pure, readable text only.
-4. DO NOT use markdown tables (no |---|---|). Use clean bullet points instead.
-5. DO NOT use HTML tags (no <ul>, <li>, <br>, <table>).
-6. DO NOT use bracket placeholders like '[Activity 1]'. Use natural travel text.
-7. Include rich emojis for readability."""
-
-        try:
-            response = llm.invoke([SystemMessage(content=itinerary_prompt)], max_tokens=2200)
-            msg = clean_travel_response(response.content)
-        except Exception:
-            msg = generate_fallback_itinerary(city, itinerary_days, check_in, hotel_name, airline_name, guests)
+        msg = generate_itinerary(city, itinerary_days, check_in, hotel_name, airline_name, guests)
 
         replies = ["Book a Flight", "Book a Hotel", "Plan an Itinerary"]
 
     return {"final_response": msg, "quick_replies": replies, "options_to_show": options}
 
-def generate_fallback_itinerary(city: str, itinerary_days: int, check_in: str, hotel_name: str, airline_name: str, guests: str) -> str:
+def generate_itinerary(city: str, itinerary_days: int, check_in: str, hotel_name: str, airline_name: str, guests: str) -> str:
     from datetime import datetime, timedelta
     
     # Try to parse start date

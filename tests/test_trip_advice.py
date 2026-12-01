@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -10,8 +9,7 @@ class TripAdviceTests(unittest.TestCase):
     def turn(self, text, state=None):
         state = dict(state or {})
         state["messages"] = [*state.get("messages", []), HumanMessage(content=text)]
-        with patch("app.services.conversation.model", NoneModel()), patch("app.orchestrator.nlu_parser.model", None):
-            state = graph.invoke(state)
+        state = graph.invoke(state)
         state["messages"].append(AIMessage(content=state["final_response"]))
         return state
 
@@ -80,7 +78,3 @@ class TripAdviceTests(unittest.TestCase):
         self.assertEqual(stopped["suggestions"], [])
         next_trip = self.turn("manglore", stopped)
         self.assertEqual(next_trip["hotel_params"]["city"], "Mangaluru")
-
-
-class NoneModel:
-    mode = "booking rules"

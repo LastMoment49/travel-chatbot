@@ -17,7 +17,6 @@ class RoadTravelTests(unittest.TestCase):
         self.route = stack.enter_context(patch("app.services.road_travel.driving_route", return_value={
             "line": [[12.97, 77.59], [12.30, 76.64]], "km": 143.5, "minutes": 160,
         }))
-        stack.enter_context(patch("app.orchestrator.nlu_parser.model", None))
 
     def turn(self, text, state=None):
         state = dict(state or {})

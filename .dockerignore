@@ -1,0 +1,13 @@
+.git
+.env
+**/.env
+**/.env.*
+.venv
+.cache
+sessions
+audit_trail.json
+**/node_modules
+**/__pycache__
+**/*.db
+**/*.pkl
+frontend/react-app/dist
