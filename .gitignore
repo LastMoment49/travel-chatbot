@@ -7,4 +7,5 @@ audit_trail.json
 .pytest_cache/
 .cache/
 sessions/
-*.db
+*.db
+venv/

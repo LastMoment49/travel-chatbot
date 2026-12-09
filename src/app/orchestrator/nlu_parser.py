@@ -959,31 +959,7 @@ def parse_intent(state: Dict[str, Any]) -> Dict[str, Any]:
                     step = "awaiting_passenger_details"
                 
     elif result.intent == "payment_done" or user_msg_text.strip().lower() == "payment done":
-        if not state.get("verified_checkout_turn"):
-            return {"conversation_only": True, "final_response": "Use the checkout button to complete payment. I can confirm the booking once the checkout verifies it."}
-        # Check if we are in hotel flow vs flight flow
-        is_hotel_payment = step.startswith("hotel_") or step in ["hotel_awaiting_payment", "hotel_summary"]
-        
-        if is_hotel_payment:
-            # Hotel payment: confirm the hotel booking
-            step = "hotel_booking_confirmed"
-        else:
-            # Flight payment: validate all passenger details are complete
-            total_pax = passenger_count.get("total") if isinstance(passenger_count, dict) else (int(passenger_count) if passenger_count else 1)
-            details_complete = True
-            if not passengers_details or len(passengers_details) < total_pax:
-                details_complete = False
-            else:
-                for p in passengers_details:
-                    if not p.get("name") or not p.get("email") or not p.get("contact") or not p.get("passport"):
-                        details_complete = False
-                        break
-            
-            if not details_complete:
-                pending_clarification = "⚠️ Validation Error:\n- Please complete the passenger details for all passengers before typing 'payment done'."
-                step = "awaiting_passenger_details"
-            else:
-                step = "booking_confirmed"
+        return {"conversation_only": True, "final_response": "Please check with your booking provider for payment confirmation."}
     elif step == "hotel_confirm_change":
         if is_confirmation or bool(re.search(r"\byes\b", msg_text_lower)):
             old_ticket = state.get("hotel_ticket") or {}

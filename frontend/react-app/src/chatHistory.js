@@ -9,7 +9,7 @@ export function newSession() {
     messages: [{
       id: Date.now(), sender: 'bot',
       text: 'Hi, I’m Sanchari. Where would you like to go? I can show you a map, plan a road trip, or help you find flights and stays.',
-      quick_replies: ['Plan a road trip', 'Show a map', 'Suggest places', 'Find a booking website', 'Book a flight', 'Book a hotel', 'Plan an itinerary']
+      quick_replies: ['Plan a road trip', 'Show a map', 'Suggest places', 'Find a booking website', 'Plan an itinerary']
     }]
   };
 }

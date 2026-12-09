@@ -1,10 +1,5 @@
-import time
-import random
-import string
 from datetime import datetime
 from typing import Dict, Any, List
-from app.schemas.chat import TaskRequest
-from app.agents.flight_agent import call_flight_agent
 
 def get_next_flight_step(flight_params: Dict[str, Any], invalid_date: bool = False, invalid_return_date: bool = False) -> str:
     if not flight_params.get("origin") or not flight_params.get("destination"):
@@ -217,87 +212,7 @@ def handle_flight_clarification(step: str, state: Dict[str, Any]) -> Dict[str, A
         options = [{"type": "action_button", "label": "Proceed With Booking", "url": link}]
         
     elif step == "booking_confirmed":
-        pax_list = state.get("passengers_details") or []
-        if not pax_list:
-            pax_list = [state.get("passenger_details", {})]
-            
-        pnr = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        
-        origin = state.get("flight_params", {}).get("origin", "Origin")
-        destination = state.get("flight_params", {}).get("destination", "Destination")
-        today_date = datetime.now().strftime("%A, %Y-%m-%d")
-        date = state.get("flight_params", {}).get("departure_date", today_date)
-        return_date = state.get("flight_params", {}).get("return_date")
-        journey_type = state.get("flight_params", {}).get("journey_type", "One Way")
-        
-        # Ensure price field is the actual monetary value
-        raw_price = selected_flight.get('price', 'N/A')
-        flight_nums = selected_flight.get('flight_numbers', '')
-        if raw_price == flight_nums or raw_price == 'N/A':
-            pricing_list = selected_flight.get('pricing', [])
-            raw_price = pricing_list[0].get('price', 'N/A') if pricing_list else 'N/A'
-        
-        flight_class = selected_flight.get('class', selected_flight.get('flight_class', 'Economy'))
-        
-        ticket = {
-            "pnr": pnr,
-            "airline": selected_flight.get('airline_name', selected_flight.get('airline', 'N/A')),
-            "flight_numbers": selected_flight.get('flight_numbers', 'N/A'),
-            "flight_class": flight_class,
-            "journey_type": journey_type,
-            "price": raw_price,
-            "date": date,
-            "return_date": return_date,
-            "origin": origin.upper(),
-            "destination": destination.upper(),
-            "origin_full": selected_flight.get("origin_airport", origin.upper()),
-            "destination_full": selected_flight.get("destination_airport", destination.upper()),
-            "departure_time": selected_flight.get('departure_time', '00:00'),
-            "arrival_time": selected_flight.get('arrival_time', '00:00'),
-            "airline_logo": selected_flight.get('airline_logo', ''),
-            "gate": f"C{random.randint(10, 99)}",
-            "seat": f"{random.randint(1, 30)}{random.choice(['A', 'B', 'C', 'D', 'E', 'F'])}",
-            "group": random.choice(['A', 'B', 'C', 'D', 'E']),
-            "passengers": pax_list
-        }
-        msg = f"🎉 Payment Successful! Booking Confirmed. 🎉\n\nI have generated your flight ticket below. Have a great trip!"
-        replies = ["Book a Hotel", "Plan an Itinerary"]
+        ticket = state.get("ticket")
+        msg = state.get("final_response") or "You can view the existing booking details."
 
     return {"final_response": msg, "quick_replies": replies, "options_to_show": options, "ticket": ticket}
-
-def flight_node(state: Dict[str, Any]) -> Dict[str, Any]:
-    request = TaskRequest(
-        task_id=f"flight_{int(time.time())}",
-        task_type="flight_search",
-        session_id=state.get("session_id", "default"),
-        parameters=state.get("flight_params", {})
-    )
-    response = call_flight_agent(request)
-    
-    options = []
-    if response.status == "success":
-        for r in response.results:
-            r["type"] = "flight"
-            options.append(r)
-            
-    final_text = "Here are the flight options. Click to choose your preferred one." if options else "Sorry, we do not have any flights available on the searched date."
-    
-    if options and response.metadata.get("source") == "mock":
-        final_text = "Here are sample fares for your route. Choose one to try a demo booking."
-
-    serpapi_calls = state.get("serpapi_calls") or []
-    if response.metadata.get("serpapi_request"):
-        serpapi_calls.append({
-            "engine": "google_flights",
-            "request": response.metadata.get("serpapi_request"),
-            "response": response.metadata.get("serpapi_response")
-        })
-        
-    return {
-        "final_response": final_text, 
-        "options_to_show": options, 
-        "quick_replies": [], 
-        "flight_result": response.model_dump(), 
-        "current_step": "flight_selecting",
-        "serpapi_calls": serpapi_calls
-    }

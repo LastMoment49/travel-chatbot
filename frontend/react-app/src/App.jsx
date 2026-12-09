@@ -59,7 +59,7 @@ export default function App() {
           <div className="hero-copy">
             <div className="hero-kicker"><span /> PERSONAL TRAVEL PLANNER</div>
             <h1 id="hero-heading">Where to <em>next?</em></h1>
-            <p>Explore places on a map, compare road travel options, and find flights and stays with Sanchari.</p>
+            <p>Explore destinations, get travel advice, and plan your itinerary with Sanchari.</p>
             <button className="plan-button" onClick={openChat}>Plan my trip <ArrowRight size={17} /></button>
           </div>
           <div className="photo-caption"><MapPin size={17} /><div><strong>Lago di Braies</strong><span>Dolomites, Italy</span></div></div>

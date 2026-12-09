@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from langchain_core.messages import HumanMessage
 
-from app.orchestrator.graph import graph
+from app.orchestrator.conversation_flow import run_conversation_turn
 
 
 class RoadTravelTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class RoadTravelTests(unittest.TestCase):
     def turn(self, text, state=None):
         state = dict(state or {})
         state["messages"] = [*state.get("messages", []), HumanMessage(content=text)]
-        return graph.invoke(state)
+        return run_conversation_turn(state)
 
     def test_bus_search_with_date_budget_and_travelers(self):
         state = self.turn("Bus from Bangalore to Mysore tomorrow for 2 people under INR 600")

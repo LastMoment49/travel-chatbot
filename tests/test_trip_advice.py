@@ -2,14 +2,14 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from langchain_core.messages import AIMessage, HumanMessage
-from app.orchestrator.graph import graph
+from app.orchestrator.conversation_flow import run_conversation_turn
 
 
 class TripAdviceTests(unittest.TestCase):
     def turn(self, text, state=None):
         state = dict(state or {})
         state["messages"] = [*state.get("messages", []), HumanMessage(content=text)]
-        state = graph.invoke(state)
+        state = run_conversation_turn(state)
         state["messages"].append(AIMessage(content=state["final_response"]))
         return state
 

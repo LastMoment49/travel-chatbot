@@ -4,8 +4,6 @@ import FlightTicket from './FlightTicket';
 import HotelCard from './HotelCard';
 import HotelTicket from './HotelTicket';
 import TripSuggestions from './TripSuggestions';
-import PaymentCheckoutCard from './PaymentCheckoutCard';
-import UpsellOfferCard from './UpsellOfferCard';
 
 const formatDuration = (dur) => {
   if (!dur) return "";
@@ -468,7 +466,7 @@ const ItineraryTimeline = ({ text, isUser }) => {
   );
 };
 
-const MessageBubble = ({ message, actionable, onQuickReply, onOptionSelect, onPay, onUpsellPay, onUpsellDecline }) => {
+const MessageBubble = ({ message, actionable, onQuickReply, onOptionSelect }) => {
   const isUser = message.sender === 'user';
   const hasItinerary = !isUser && parseItinerary(message.text)?.days.length > 0;
 
@@ -510,18 +508,6 @@ const MessageBubble = ({ message, actionable, onQuickReply, onOptionSelect, onPa
           </fieldset>
         )}
 
-        {/* Razorpay Payment Checkout Card */}
-        {message.payment_details && (
-          <div className="mt-4 w-full">
-            <PaymentCheckoutCard 
-              paymentDetails={message.payment_details} 
-              onPay={onPay}
-              disabled={!actionable}
-            />
-          </div>
-        )}
-
-        {/* Flight Ticket */}
         {message.ticket && !message.ticket.hotel_name && (
           <div className="mt-4 w-full">
             <FlightTicket ticket={message.ticket} />
@@ -535,16 +521,6 @@ const MessageBubble = ({ message, actionable, onQuickReply, onOptionSelect, onPa
           </div>
         )}
 
-        {/* Post-Booking Upsell Card */}
-        {message.upsell_details && (
-          <fieldset disabled={!actionable} className="mt-4 w-full min-w-0">
-            <UpsellOfferCard 
-              upsellDetails={message.upsell_details} 
-              onAccept={details => onUpsellPay(details, message.id)} 
-              onDecline={() => onUpsellDecline(message.id)} 
-            />
-          </fieldset>
-        )}
 
         {/* Quick Replies */}
         {actionable && !isUser && message.quick_replies && message.quick_replies.length > 0 && (

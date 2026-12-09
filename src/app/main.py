@@ -22,8 +22,8 @@ from app.config import settings
 import uvicorn
 
 app = FastAPI(
-    title="Sanchari – AI Travel Booking Assistant API",
-    description="Sanchari backend for n8n chat replies, travel search catalogs, and payments.",
+    title="Sanchari – AI Travel Guide API",
+    description="Sanchari backend for n8n chat replies.",
     version="1.0.0"
 )
 

@@ -1,11 +1,9 @@
 fastapi
 uvicorn
-langgraph
 langchain-core
 httpx
 pydantic-settings
 python-dotenv
 pydantic
-razorpay
 airportsdata
 geonamescache>=2,<4

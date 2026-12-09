@@ -40,7 +40,6 @@ class CommonState(TypedDict):
     advice_active: bool
     suggestions: list[dict]
     conversation_only: bool
-    verified_checkout_turn: bool
     messages: List[BaseMessage]
     session_id: str
     current_step: str | None

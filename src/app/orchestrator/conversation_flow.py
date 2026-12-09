@@ -1,26 +1,13 @@
-import os
 import re
-from typing import TypedDict, Annotated, Literal, List, Dict, Any, Optional
-from langgraph.graph import StateGraph, START, END
 
 from app.orchestrator.nlu_parser import parse_intent
-from app.orchestrator.flight_flow import flight_node, get_flight_contextual_reminder, handle_flight_clarification
-from app.orchestrator.hotel_flow import hotel_node, get_hotel_contextual_reminder, handle_hotel_clarification
+from app.orchestrator.flight_flow import get_flight_contextual_reminder, handle_flight_clarification
+from app.orchestrator.hotel_flow import get_hotel_contextual_reminder, handle_hotel_clarification
 from app.orchestrator.itinerary_flow import get_itinerary_contextual_reminder, handle_itinerary_clarification
 
-from app.schemas.state import ConversationState, FlightState, HotelState, CommonState
+from app.schemas.state import ConversationState
 from app.services.trip_advice import known_locations
 from app.services.destinations import catalog_destination
-
-def route_next(state: ConversationState):
-    if state.get("conversation_only"):
-        return END
-    step = state.get("current_step")
-    if step == "ready_to_search":
-        return "flight_node"
-    if step == "hotel_ready_to_search":
-        return "hotel_node"
-    return "ask_clarification"
 
 def get_contextual_booking_reminder(step, state):
     if not step:
@@ -145,9 +132,6 @@ def ask_clarification(state: ConversationState):
 
     return make_response(res_data)
 
-# Build Graph
-builder = StateGraph(ConversationState)
-
 def parse_chat_turn(state):
     result = parse_intent(state)
     side_question = result.get("current_step") == "general_qa" and result.get("latest_intent") == "general_qa"
@@ -155,18 +139,21 @@ def parse_chat_turn(state):
             "road_active": False, "suggestions": [], **result}
 
 
-builder.add_node("parse_intent", parse_chat_turn)
-builder.add_node("ask_clarification", ask_clarification)
-builder.add_node("flight_node", flight_node)
-builder.add_node("hotel_node", hotel_node)
+def run_conversation_turn(state: ConversationState) -> ConversationState:
+    next_state = {**state, **parse_chat_turn(state)}
+    if next_state.get("conversation_only"):
+        return next_state
 
-builder.add_edge(START, "parse_intent")
-builder.add_conditional_edges("parse_intent", route_next)
-builder.add_edge("ask_clarification", END)
-builder.add_edge("flight_node", END)
-builder.add_edge("hotel_node", END)
-
-graph = builder.compile()
+    step = next_state.get("current_step")
+    if step in {"ready_to_search", "hotel_ready_to_search"}:
+        next_state.update(
+            final_response="Ask Sanchari for a travel website to look up current prices and availability.",
+            options_to_show=[],
+            quick_replies=[],
+        )
+    else:
+        next_state.update(ask_clarification(next_state))
+    return next_state
 
 def fallback_travel_qa(query: str, city: str) -> str:
     import re

@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage
 
 from app.config import settings
 from app.main import app
-from app.orchestrator.graph import graph
+from app.orchestrator.conversation_flow import run_conversation_turn
 
 
 class ChatWebhookTests(unittest.TestCase):
@@ -73,12 +73,12 @@ class BookingRulesTests(unittest.TestCase):
             "selected_hotel": {"name": "Demo stay"},
             "messages": [HumanMessage(content="Payment done")],
         }
-        result = graph.invoke(state)
+        result = run_conversation_turn(state)
         self.assertEqual(result["current_step"], "hotel_summary")
         self.assertIsNone(result.get("ticket"))
 
     def test_flight_request_handles_misspelled_cities(self):
-        result = graph.invoke({
+        result = run_conversation_turn({
             "messages": [HumanMessage(content="Book a flight from manglore to banglore")],
         })
         self.assertEqual(result["current_step"], "awaiting_departure_date")
